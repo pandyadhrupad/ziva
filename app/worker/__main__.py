@@ -5,11 +5,14 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import logging
 
 from app.core.config import get_settings
 from app.core.logging import configure_logging
 from app.db.session import get_db_manager
 from app.worker.runner import DurableWorker
+
+logger = logging.getLogger(__name__)
 
 
 async def _run_cli(once: bool) -> None:
@@ -17,6 +20,14 @@ async def _run_cli(once: bool) -> None:
     configure_logging(settings.log_level)
     db = get_db_manager()
     worker = DurableWorker(db=db, settings=settings)
+    logger.info(
+        "Worker CLI starting",
+        extra={
+            "mode": "once" if once else "loop",
+            "app_env": settings.app_env,
+            "dialect": db.dialect_name,
+        },
+    )
     try:
         if once:
             counts = await worker.run_once()

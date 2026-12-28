@@ -41,6 +41,15 @@ curl.exe -X POST "http://127.0.0.1:8000/webhook" `
   -H "Content-Type: application/json" `
   -H "X-Hub-Signature-256: sha256=<computed_hex>" `
   --data-binary "@payload.json"
+
+# One-command signed replay + SQLite summary (reads META_APP_SECRET from .env without printing it)
+.\scripts\smoke_replay.ps1 -TargetUrl "https://ziva-dev.kushlav.tech/webhook"
+# Dry run without sending:
+.\scripts\smoke_replay.ps1 -DryRun
+
+# Local/dev-only reset after Meta 190 / 131031 (refused in staging, prod, and Cloud Run)
+python -m scripts.reset_tenant_health --slug ziva-demo --dry-run
+python -m scripts.reset_tenant_health --slug ziva-demo
 ```
 
 ### Verification Commands (PowerShell 5.1)
