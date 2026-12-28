@@ -1,0 +1,63 @@
+services:
+  - type: web
+    name: ziva-api
+    runtime: docker
+    plan: starter
+    region: singapore
+    healthCheckPath: /ready
+    preDeployCommand: alembic upgrade head
+    envVars:
+      - key: APP_ENV
+        value: prod
+      - key: ENABLE_OPENAPI_DOCS
+        value: "false"
+      - key: RUN_INLINE_WORKER
+        value: "false"
+      - key: ALLOW_DEV_TOKEN_FALLBACK
+        value: "false"
+      - key: META_GRAPH_API_VERSION
+        value: v27.0
+      - key: DATABASE_URL
+        sync: false
+      - key: META_APP_SECRET
+        sync: false
+      - key: META_VERIFY_TOKEN
+        sync: false
+      - key: TOKEN_ENCRYPTION_KEYS
+        sync: false
+      - key: ADMIN_API_KEY
+        sync: false
+      - key: LLM_PROVIDER
+        value: gemini
+      - key: LLM_MODEL
+        value: gemini-2.5-flash-lite
+      - key: LLM_API_KEY
+        sync: false
+
+  - type: worker
+    name: ziva-worker
+    runtime: docker
+    plan: starter
+    region: singapore
+    dockerCommand: python -m app.worker --loop
+    envVars:
+      - key: APP_ENV
+        value: prod
+      - key: DATABASE_URL
+        sync: false
+      - key: META_APP_SECRET
+        sync: false
+      - key: META_VERIFY_TOKEN
+        sync: false
+      - key: TOKEN_ENCRYPTION_KEYS
+        sync: false
+      - key: ADMIN_API_KEY
+        sync: false
+      - key: META_GRAPH_API_VERSION
+        value: v27.0
+      - key: LLM_PROVIDER
+        value: gemini
+      - key: LLM_MODEL
+        value: gemini-2.5-flash-lite
+      - key: LLM_API_KEY
+        sync: false
