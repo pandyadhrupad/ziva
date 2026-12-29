@@ -13,6 +13,7 @@ from sqlalchemy import func, select
 
 from app import __version__
 from app.api.admin import router as admin_router
+from app.api.connect_routes import router as connect_router
 from app.api.flow_webhooks import router as flow_webhooks_router
 from app.api.health import router as health_router
 from app.api.webhooks import router as webhooks_router
@@ -105,6 +106,7 @@ def create_app(
     app.include_router(webhooks_router)
     app.include_router(flow_webhooks_router)
     app.include_router(admin_router)
+    app.include_router(connect_router)
     return app
 
 
