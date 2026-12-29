@@ -111,3 +111,45 @@ def create_app(
 
 
 app = create_app()
+
+
+@app.get("/privacy", include_in_schema=False)
+async def privacy_policy():
+    from fastapi.responses import HTMLResponse
+    html = """<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Privacy Policy — Ziva by Kushlav Technologies</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 720px; margin: 40px auto; padding: 0 20px; line-height: 1.6; color: #1a1a1a; background: #fffcfa; }
+    h1, h2 { line-height: 1.25; }
+  </style>
+</head>
+<body>
+  <h1>Privacy Policy</h1>
+  <p><strong>Effective Date:</strong> December 29, 2026</p>
+  <p>This Privacy Policy explains how <strong>Kushlav Technologies</strong> collects, uses, and protects information through <strong>Ziva</strong>, our WhatsApp Business Platform automation and support application.</p>
+
+  <h2>1. Information We Process</h2>
+  <p>When a user messages a business powered by Ziva on WhatsApp, we process the phone number, WhatsApp profile name, message content, timestamps, and any details voluntarily submitted during a lead-capture flow (such as name, company, and inquiry notes).</p>
+
+  <h2>2. How We Use Information</h2>
+  <ul>
+    <li>Delivering automated menu replies, grounded AI responses, and human handoff support.</li>
+    <li>Saving inquiry and lead details to the business's configured database or Google Sheet.</li>
+    <li>Monitoring delivery status, preventing abuse, and maintaining system reliability.</li>
+  </ul>
+
+  <h2>3. Data Sharing &amp; Third Parties</h2>
+  <p>Messages are transmitted via Meta's WhatsApp Cloud API. We do not sell personal data. Data is shared only with the specific business client being messaged and infrastructure providers needed to run the service.</p>
+
+  <h2>4. Retention &amp; Data Deletion Requests</h2>
+  <p>Data is retained only as long as necessary to provide messaging and support services or meet legal obligations. To request access or deletion of your data, email <a href="mailto:hi@dhrupad.dev">hi@dhrupad.dev</a> with your WhatsApp phone number and the business you contacted.</p>
+
+  <h2>5. Contact</h2>
+  <p>Kushlav Technologies — Vadodara, Gujarat, India<br>Email: <a href="mailto:hi@dhrupad.dev">hi@dhrupad.dev</a></p>
+</body>
+</html>"""
+    return HTMLResponse(content=html)
