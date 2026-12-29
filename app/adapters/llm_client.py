@@ -78,8 +78,9 @@ def build_gemini_payload(
     user_prompt: str,
     max_output_tokens: int,
     thinking_budget: int = 0,
+    model: str = "",
 ) -> dict[str, Any]:
-    """Build native Gemini REST request body with thinkingBudget=0 and capped output."""
+    """Build native Gemini REST request body with model-safe generationConfig."""
     contents: list[dict[str, Any]] = []
     for turn in history[-6:]:
         role = "model" if turn.get("role") == "assistant" else "user"
@@ -87,16 +88,21 @@ def build_gemini_payload(
         contents.append({"role": role, "parts": [{"text": text}]})
     contents.append({"role": "user", "parts": [{"text": user_prompt}]})
 
+    normalized_model = model.strip().lower().removeprefix("models/")
+    gen_cfg: dict[str, Any] = {
+        "maxOutputTokens": min(int(max_output_tokens), 400),
+        "responseMimeType": "application/json",
+        "responseSchema": _GEMINI_RESPONSE_SCHEMA,
+    }
+    if not normalized_model or normalized_model.startswith(("gemini-1", "gemini-2")):
+        gen_cfg["temperature"] = 0.1
+    if not normalized_model or normalized_model.startswith("gemini-2.5"):
+        gen_cfg["thinkingConfig"] = {"thinkingBudget": int(thinking_budget)}
+
     return {
         "system_instruction": {"parts": [{"text": system_instruction}]},
         "contents": contents,
-        "generationConfig": {
-            "maxOutputTokens": min(int(max_output_tokens), 400),
-            "temperature": 0.1,
-            "responseMimeType": "application/json",
-            "responseSchema": _GEMINI_RESPONSE_SCHEMA,
-            "thinkingConfig": {"thinkingBudget": int(thinking_budget)},
-        },
+        "generationConfig": gen_cfg,
     }
 
 
@@ -139,6 +145,7 @@ class GeminiNativeClient:
             user_prompt=user_prompt,
             max_output_tokens=self._settings.llm_max_output_tokens,
             thinking_budget=self._settings.llm_thinking_budget,
+            model=self._settings.llm_model,
         )
         headers = {
             "x-goog-api-key": api_key,
