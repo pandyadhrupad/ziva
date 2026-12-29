@@ -230,12 +230,17 @@ async def test_post_webhook_ignores_non_whatsapp_and_unhandled_fields(
 
 
 def test_prod_settings_fail_fast_and_docs_disabled() -> None:
-    prod_missing = Settings(app_env="prod", database_url="postgresql+asyncpg://u:p@h/db")
+    prod_missing = Settings(  # type: ignore[call-arg]
+        _env_file=None,
+        app_env="prod",
+        database_url="postgresql+asyncpg://u:p@h/db",
+    )
     assert prod_missing.effective_docs_enabled is False
     with pytest.raises(RuntimeError, match="META_APP_SECRET"):
         prod_missing.validate_startup_secrets(has_platform_key_in_db=False)
 
-    prod_sqlite = Settings(
+    prod_sqlite = Settings(  # type: ignore[call-arg]
+        _env_file=None,
         app_env="prod",
         database_url="sqlite+aiosqlite:///./bad.db",
         meta_app_secret="s",

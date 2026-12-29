@@ -653,3 +653,18 @@ async def test_per_contact_daily_cap_and_concurrent_single_brief(
         await s2.commit()
     assert (r1, r2) == (True, False)
     assert tenant.slug == "cap-co"
+
+
+def test_gemini_payload_omits_thinking_budget_for_gemini_3_plus() -> None:
+    payload = build_gemini_payload(
+        system_instruction="sys",
+        history=[],
+        user_prompt="hi",
+        max_output_tokens=400,
+        thinking_budget=0,
+        model="gemini-3.5-flash-lite",
+    )
+    gen_cfg = payload["generationConfig"]
+    assert "thinkingConfig" not in gen_cfg
+    assert "temperature" not in gen_cfg
+    assert gen_cfg["maxOutputTokens"] == 400
