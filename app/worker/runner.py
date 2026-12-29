@@ -198,10 +198,10 @@ async def _handle_send_whatsapp_outbox(
     meta_client: MetaCloudClient,
     tenant_id: str,
     payload: dict[str, Any],
-) -> tuple[str, str | None]:
+) -> tuple[str, str | None, str | None]:
     """Dispatch a send_whatsapp_message outbox row.
 
-    Returns (final_outbox_status, error_message).
+    Returns (final_outbox_status, error_message, wa_message_id).
     """
     message_id = payload.get("message_id")
     msg_type = str(payload.get("msg_type", "text"))
@@ -210,16 +210,33 @@ async def _handle_send_whatsapp_outbox(
         await session.execute(select(Tenant).where(Tenant.id == tenant_id))
     ).scalar_one_or_none()
     if tenant is None:
-        return "dead_letter", "tenant_not_found"
+        logger.info(
+            "Outbox message moved to dead_letter (tenant_not_found)",
+            extra={"tenant_id": tenant_id, "message_id": message_id},
+        )
+        return "dead_letter", "tenant_not_found", None
 
     message = (
         await session.execute(select(Message).where(Message.id == message_id))
     ).scalar_one_or_none()
     if message is None:
-        return "processed", None  # Deleted (e.g. DPDP erasure); do not resend.
+        logger.info(
+            "Skipped outbox message (message deleted)",
+            extra={"tenant_id": tenant_id, "message_id": message_id},
+        )
+        return "processed", None, None  # Deleted (e.g. DPDP erasure); do not resend.
 
     if message.delivery_status in ("accepted", "delivered", "read", "outcome_unknown"):
-        return "processed", None
+        logger.info(
+            "Skipped outbox message (already finalized)",
+            extra={
+                "tenant_id": tenant_id,
+                "message_id": message.id,
+                "delivery_status": message.delivery_status,
+                "wa_message_id": message.wa_message_id,
+            },
+        )
+        return "processed", None, message.wa_message_id
 
     conversation = (
         await session.execute(
@@ -242,7 +259,16 @@ async def _handle_send_whatsapp_outbox(
         message.delivery_status = "failed"
         message.error_code = "ai_paused"
         message.error_detail = "Suppressed because conversation AI Pause Lock is active."
-        return "processed", "suppressed_ai_paused"
+        logger.info(
+            "Skipped outbox message due to ai_paused",
+            extra={
+                "tenant_id": tenant_id,
+                "message_id": message.id,
+                "conversation_id": conversation.id,
+                "reason": "ai_paused",
+            },
+        )
+        return "processed", "suppressed_ai_paused", None
 
     try:
         await check_outbound_policy(
@@ -259,14 +285,26 @@ async def _handle_send_whatsapp_outbox(
         message.delivery_status = "failed"
         message.error_code = exc.code
         message.error_detail = exc.message
-        return "dead_letter", exc.code
+        logger.info(
+            "Skipped outbox message",
+            extra={
+                "tenant_id": tenant_id,
+                "message_id": message.id,
+                "reason": exc.code,
+            },
+        )
+        return "dead_letter", exc.code, None
 
     wa_id = contact.wa_id if contact else payload.get("wa_id")
     bsuid = contact.bsuid if contact else payload.get("bsuid")
     if not wa_id and not bsuid:
         message.delivery_status = "failed"
         message.error_code = "missing_recipient"
-        return "dead_letter", "missing_recipient"
+        logger.info(
+            "Outbox message moved to dead_letter (missing_recipient)",
+            extra={"tenant_id": tenant_id, "message_id": message.id},
+        )
+        return "dead_letter", "missing_recipient", None
 
     message.delivery_status = "sending"
     await session.flush()
@@ -283,12 +321,12 @@ async def _handle_send_whatsapp_outbox(
     await apply_meta_send_result(session, tenant=tenant, message=message, result=result)
 
     if result.outcome == "accepted":
-        return "processed", None
+        return "processed", None, result.wa_message_id
     if result.outcome == "outcome_unknown":
-        return "outcome_unknown", result.error_code or "uncertain_transport"
+        return "outcome_unknown", result.error_code or "uncertain_transport", None
     if result.outcome in ("auth_error", "permanent_error"):
-        return "dead_letter", result.error_code or result.outcome
-    return "retry", result.error_detail or "retryable_error"
+        return "dead_letter", result.error_code or result.outcome, None
+    return "retry", result.error_detail or "retryable_error", None
 
 
 class DurableWorker:
@@ -316,7 +354,15 @@ class DurableWorker:
         event_id, provider, payload, attempts = claimed
         token = correlation_id_var.set(f"wh:{event_id}")
         try:
+            logger.info(
+                "Claimed webhook event",
+                extra={"event_id": event_id, "provider": provider, "attempt_count": attempts},
+            )
             if payload.get("scrubbed") is True:
+                logger.info(
+                    "Skipped scrubbed webhook event",
+                    extra={"event_id": event_id, "provider": provider},
+                )
                 await self._finalize_webhook(event_id, "processed", None, attempts)
                 return True
 
@@ -344,10 +390,28 @@ class DurableWorker:
                     )
                 await session.commit()
             await self._finalize_webhook(event_id, "processed", None, attempts)
+            logger.info(
+                "Processed webhook event",
+                extra={
+                    "event_id": event_id,
+                    "provider": provider,
+                    "status": "processed",
+                    "attempt_count": attempts,
+                },
+            )
         except Exception as exc:
             logger.exception("Webhook event processing failed", extra={"event_id": event_id})
             status = "dead_letter" if attempts >= self.settings.worker_max_attempts else "failed"
             await self._finalize_webhook(event_id, status, redact_string(str(exc))[:500], attempts)
+            logger.info(
+                "Webhook event transitioned after failure",
+                extra={
+                    "event_id": event_id,
+                    "provider": provider,
+                    "status": status,
+                    "attempt_count": attempts,
+                },
+            )
         finally:
             correlation_id_var.reset(token)
         return True
@@ -385,13 +449,31 @@ class DurableWorker:
         event_id, tenant_id, event_type, payload, attempts = claimed
         token = correlation_id_var.set(f"ob:{event_id}")
         try:
+            logger.info(
+                "Claimed outbox event",
+                extra={
+                    "event_id": event_id,
+                    "tenant_id": tenant_id,
+                    "event_type": event_type,
+                    "attempt_count": attempts,
+                },
+            )
             if payload.get("scrubbed") is True:
+                logger.info(
+                    "Skipped scrubbed outbox event",
+                    extra={
+                        "event_id": event_id,
+                        "tenant_id": tenant_id,
+                        "event_type": event_type,
+                    },
+                )
                 await self._finalize_outbox(event_id, "processed", None, attempts)
                 return True
 
+            wa_message_id: str | None = None
             async with self.db.session_factory() as session:
                 if event_type == "send_whatsapp_message":
-                    outcome, err = await _handle_send_whatsapp_outbox(
+                    outcome, err, wa_message_id = await _handle_send_whatsapp_outbox(
                         session,
                         settings=self.settings,
                         meta_client=self.meta_client,
@@ -414,12 +496,79 @@ class DurableWorker:
                     "dead_letter" if attempts >= self.settings.worker_max_attempts else "failed"
                 )
                 await self._finalize_outbox(event_id, final_status, err, attempts)
+                if final_status == "dead_letter":
+                    logger.info(
+                        "Outbox event moved to dead_letter",
+                        extra={
+                            "event_id": event_id,
+                            "tenant_id": tenant_id,
+                            "event_type": event_type,
+                            "attempt_count": attempts,
+                            "reason": err,
+                        },
+                    )
+                else:
+                    delay = _backoff_seconds(attempts, self.settings.worker_retry_base_seconds)
+                    logger.info(
+                        "Outbox event scheduled for retry",
+                        extra={
+                            "event_id": event_id,
+                            "tenant_id": tenant_id,
+                            "event_type": event_type,
+                            "attempt_count": attempts,
+                            "retry_in_seconds": delay,
+                            "reason": err,
+                        },
+                    )
             else:
                 await self._finalize_outbox(event_id, outcome, err, attempts)
+                if outcome == "processed":
+                    logger.info(
+                        "Outbox event processed",
+                        extra={
+                            "event_id": event_id,
+                            "tenant_id": tenant_id,
+                            "event_type": event_type,
+                            "wa_message_id": wa_message_id,
+                            "detail": err,
+                        },
+                    )
+                elif outcome == "dead_letter":
+                    logger.info(
+                        "Outbox event moved to dead_letter",
+                        extra={
+                            "event_id": event_id,
+                            "tenant_id": tenant_id,
+                            "event_type": event_type,
+                            "attempt_count": attempts,
+                            "reason": err,
+                        },
+                    )
+                else:
+                    logger.info(
+                        "Outbox event finalized",
+                        extra={
+                            "event_id": event_id,
+                            "tenant_id": tenant_id,
+                            "event_type": event_type,
+                            "status": outcome,
+                            "reason": err,
+                        },
+                    )
         except Exception as exc:
             logger.exception("Outbox event processing failed", extra={"event_id": event_id})
             status = "dead_letter" if attempts >= self.settings.worker_max_attempts else "failed"
             await self._finalize_outbox(event_id, status, redact_string(str(exc))[:500], attempts)
+            logger.info(
+                "Outbox event transitioned after exception",
+                extra={
+                    "event_id": event_id,
+                    "tenant_id": tenant_id,
+                    "event_type": event_type,
+                    "status": status,
+                    "attempt_count": attempts,
+                },
+            )
         finally:
             correlation_id_var.reset(token)
         return True
@@ -462,7 +611,13 @@ class DurableWorker:
 
     async def run_loop(self, stop_event: asyncio.Event | None = None) -> None:
         """Continuously poll durable inbox/outbox tables until stopped."""
-        logger.info("Durable worker loop started")
+        logger.info(
+            "Durable worker loop started",
+            extra={
+                "dialect": self.db.dialect_name,
+                "poll_interval_seconds": self.settings.worker_poll_interval_seconds,
+            },
+        )
         while stop_event is None or not stop_event.is_set():
             did_work = False
             try:

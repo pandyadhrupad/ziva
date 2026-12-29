@@ -147,7 +147,12 @@ class MetaCloudClient:
         ver = self._settings.meta_graph_api_version
         return f"{base}/{ver}/{phone_number_id}/media"
 
-    def _classify_http_error(self, response: httpx.Response) -> MetaSendResult:
+    def _classify_http_error(
+        self,
+        response: httpx.Response,
+        *,
+        tenant_id: str | None = None,
+    ) -> MetaSendResult:
         status = response.status_code
         error_code: str | None = None
         error_message = f"HTTP {status}"
@@ -166,29 +171,45 @@ class MetaCloudClient:
         if error_code in RECOGNIZED_META_ERRORS:
             logger.warning(
                 "Meta API recognized error",
-                extra={"error_code": error_code, "http_status": status},
+                extra={
+                    "tenant_id": tenant_id,
+                    "error_code": error_code,
+                    "http_status": status,
+                },
             )
 
         if status == 401 or error_code == META_ERR_CODE_190:
-            return MetaSendResult(
+            result = MetaSendResult(
                 outcome="auth_error",
                 http_status=status,
                 error_code=error_code or META_ERR_CODE_190,
                 error_detail=error_message,
             )
-        if status in (429, 500, 502, 503, 504):
-            return MetaSendResult(
+        elif status in (429, 500, 502, 503, 504):
+            result = MetaSendResult(
                 outcome="retryable_error",
                 http_status=status,
                 error_code=error_code,
                 error_detail=error_message,
             )
-        return MetaSendResult(
-            outcome="permanent_error",
-            http_status=status,
-            error_code=error_code,
-            error_detail=error_message,
+        else:
+            result = MetaSendResult(
+                outcome="permanent_error",
+                http_status=status,
+                error_code=error_code,
+                error_detail=error_message,
+            )
+
+        logger.info(
+            "Meta API error response classified",
+            extra={
+                "tenant_id": tenant_id,
+                "outcome": result.outcome,
+                "http_status": status,
+                "error_code": result.error_code,
+            },
         )
+        return result
 
     async def _post_json(
         self,
@@ -196,6 +217,7 @@ class MetaCloudClient:
         url: str,
         access_token: str,
         payload: dict[str, Any],
+        tenant_id: str | None = None,
     ) -> MetaSendResult:
         headers = {
             "Authorization": f"Bearer {access_token}",
@@ -212,6 +234,14 @@ class MetaCloudClient:
                     resp = await client.post(url, headers=headers, json=payload)
         except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
             # Definite pre-acceptance failure: safe to retry with backoff.
+            logger.info(
+                "Meta outbound connect failure (retryable)",
+                extra={
+                    "tenant_id": tenant_id,
+                    "error_code": "connect_error",
+                    "error_type": type(exc).__name__,
+                },
+            )
             return MetaSendResult(
                 outcome="retryable_error",
                 error_code="connect_error",
@@ -224,6 +254,14 @@ class MetaCloudClient:
             httpx.ReadError,
         ) as exc:
             # Bytes may already have reached Meta: NEVER blind-retry.
+            logger.warning(
+                "Meta outbound uncertain transport outcome (no blind retry)",
+                extra={
+                    "tenant_id": tenant_id,
+                    "error_code": "uncertain_transport",
+                    "error_type": type(exc).__name__,
+                },
+            )
             return MetaSendResult(
                 outcome="outcome_unknown",
                 error_code="uncertain_transport",
@@ -241,13 +279,22 @@ class MetaCloudClient:
                         wa_msg_id = str(raw_id)
             except ValueError:
                 pass
+            logger.info(
+                "Meta outbound message accepted",
+                extra={
+                    "tenant_id": tenant_id,
+                    "wa_message_id": wa_msg_id,
+                    "http_status": resp.status_code,
+                    "graph_version": self._settings.meta_graph_api_version,
+                },
+            )
             return MetaSendResult(
                 outcome="accepted",
                 wa_message_id=wa_msg_id,
                 http_status=resp.status_code,
             )
 
-        return self._classify_http_error(resp)
+        return self._classify_http_error(resp, tenant_id=tenant_id)
 
     async def send_text(
         self,
@@ -258,6 +305,7 @@ class MetaCloudClient:
         wa_id: str | None = None,
         bsuid: str | None = None,
         preview_url: bool = False,
+        tenant_id: str | None = None,
     ) -> MetaSendResult:
         payload: dict[str, Any] = {
             "messaging_product": "whatsapp",
@@ -269,6 +317,7 @@ class MetaCloudClient:
             url=self.messages_url(phone_number_id),
             access_token=access_token,
             payload=payload,
+            tenant_id=tenant_id,
         )
 
     async def send_reply_buttons(
@@ -279,6 +328,7 @@ class MetaCloudClient:
         message: ReplyButtonsMessage,
         wa_id: str | None = None,
         bsuid: str | None = None,
+        tenant_id: str | None = None,
     ) -> MetaSendResult:
         interactive: dict[str, Any] = {
             "type": "button",
@@ -302,6 +352,7 @@ class MetaCloudClient:
             url=self.messages_url(phone_number_id),
             access_token=access_token,
             payload=payload,
+            tenant_id=tenant_id,
         )
 
     async def send_list_message(
@@ -312,6 +363,7 @@ class MetaCloudClient:
         message: ListMessagePayload,
         wa_id: str | None = None,
         bsuid: str | None = None,
+        tenant_id: str | None = None,
     ) -> MetaSendResult:
         sections_payload: list[dict[str, Any]] = []
         for sec in message.sections:
@@ -340,6 +392,7 @@ class MetaCloudClient:
             url=self.messages_url(phone_number_id),
             access_token=access_token,
             payload=payload,
+            tenant_id=tenant_id,
         )
 
     async def send_template(
@@ -354,6 +407,7 @@ class MetaCloudClient:
         document_filename: str | None = None,
         wa_id: str | None = None,
         bsuid: str | None = None,
+        tenant_id: str | None = None,
     ) -> MetaSendResult:
         components: list[dict[str, Any]] = []
         if document_media_id:
@@ -393,6 +447,7 @@ class MetaCloudClient:
             url=self.messages_url(phone_number_id),
             access_token=access_token,
             payload=payload,
+            tenant_id=tenant_id,
         )
 
     async def upload_media(
@@ -466,6 +521,7 @@ class MetaCloudClient:
         caption: str | None = None,
         wa_id: str | None = None,
         bsuid: str | None = None,
+        tenant_id: str | None = None,
     ) -> MetaSendResult:
         doc_obj: dict[str, Any] = {"id": media_id, "filename": filename}
         if caption:
@@ -480,4 +536,5 @@ class MetaCloudClient:
             url=self.messages_url(phone_number_id),
             access_token=access_token,
             payload=payload,
+            tenant_id=tenant_id,
         )

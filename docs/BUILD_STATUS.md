@@ -44,3 +44,15 @@ Updated at the end of every phase with actual executed command output.
 - **Unexecuted / Deferred Items:**
   - Live PostgreSQL 16 integration & migration round-trip (`TEST_DATABASE_URL` not set locally; configured in `.github/workflows/ci.yml`).
   - Live Meta Graph API, Gemini Paid Tier, Google Sheets, Resend/SMTP, and Razorpay/Shopify/Stripe calls (all tested with deterministic mocks locally).
+
+## Update v2 — Worker Observability, Local Token Reset & Replay Harness
+- **Branch:** `fix/worker-observability-replay`
+- **Circuit-Breaker Audit:**
+  - `token_health_status = "degraded"` latched in `app/services/outbound_policy.py` (`apply_meta_send_result` on `auth_error` / HTTP `401` / Meta `190`) and `app/services/status_handler.py` (`_handle_tenant_error_actions` on status `190`).
+  - `outbound_paused_reason = "meta_131031"` latched in `app/services/outbound_policy.py` and `app/services/status_handler.py` on Meta `131031`.
+  - Existing Admin path: `GET /admin/tenants/{id}` and `PATCH /admin/tenants/{id}` (API key required; all envs). No local/dev-only CLI reset helper previously existed.
+- **Changes Added:**
+  - Concise structured `INFO` logging (with `correlation_id`, `tenant_id`, and `wa_message_id`, never tokens/secrets/phones) in `app/worker/runner.py`, `app/worker/__main__.py`, `app/services/outbound_policy.py`, and `app/adapters/meta_client.py`.
+  - Local/dev-only CLI `scripts/reset_tenant_health.py` (refused in `staging`, `prod`, and Cloud Run `K_SERVICE`; writes `AuditLog`).
+  - Windows PowerShell 5.1 replay & SQLite assertion harness `scripts/smoke_replay.ps1` (reads `META_APP_SECRET` from `.env` without printing it; signs raw UTF-8 bytes; posts via `curl.exe --data-binary`).
+  - Tests in `tests/test_worker_observability_and_reset.py`; CLI usage documented in `README.md`.

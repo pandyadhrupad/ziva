@@ -73,15 +73,36 @@ async def check_outbound_policy(
     current = now or utc_now()
 
     if not tenant.is_active:
+        logger.info(
+            "Outbound send blocked by policy",
+            extra={"tenant_id": tenant.id, "reason": "tenant_inactive", "msg_type": msg_type},
+        )
         raise PolicyBlockedError("Tenant is inactive.", code="tenant_inactive")
 
     if tenant.outbound_paused_reason:
+        logger.info(
+            "Outbound send blocked by policy",
+            extra={
+                "tenant_id": tenant.id,
+                "reason": "tenant_outbound_paused",
+                "paused_reason": tenant.outbound_paused_reason,
+                "msg_type": msg_type,
+            },
+        )
         raise PolicyBlockedError(
             "Tenant outbound messaging is paused pending operator review.",
             code="tenant_outbound_paused",
         )
 
     if tenant.token_health_status == CREDENTIAL_STATE_DEGRADED:
+        logger.info(
+            "Outbound send skipped due to tenant_token_degraded",
+            extra={
+                "tenant_id": tenant.id,
+                "reason": "tenant_token_degraded",
+                "msg_type": msg_type,
+            },
+        )
         raise PolicyBlockedError(
             "Tenant Meta access token is degraded/revoked.",
             code="tenant_token_degraded",
@@ -91,6 +112,10 @@ async def check_outbound_policy(
 
     if is_template:
         if not template_name:
+            logger.info(
+                "Outbound send blocked by policy",
+                extra={"tenant_id": tenant.id, "reason": "template_required"},
+            )
             raise PolicyBlockedError("Template name is required.", code="template_required")
         stmt = select(MessageTemplate).where(
             MessageTemplate.tenant_id == tenant.id,
@@ -99,11 +124,27 @@ async def check_outbound_policy(
         )
         template = (await session.execute(stmt)).scalar_one_or_none()
         if template is None or template.approval_status != "approved":
+            logger.info(
+                "Outbound send blocked by policy",
+                extra={
+                    "tenant_id": tenant.id,
+                    "reason": "template_not_approved",
+                    "template_name": template_name,
+                },
+            )
             raise PolicyBlockedError(
                 "Template is missing or not approved for this tenant.",
                 code="template_not_approved",
             )
         if require_consent and contact is not None and contact.opted_out_at is not None:
+            logger.info(
+                "Outbound send blocked by policy",
+                extra={
+                    "tenant_id": tenant.id,
+                    "reason": "contact_opted_out",
+                    "msg_type": msg_type,
+                },
+            )
             raise PolicyBlockedError(
                 "Contact has opted out of automated/proactive messages.",
                 code="contact_opted_out",
@@ -111,6 +152,14 @@ async def check_outbound_policy(
         if not bypass_24h_for_template and (
             contact is None or not is_within_24h_window(contact.last_inbound_at, current)
         ):
+            logger.info(
+                "Outbound send blocked by policy",
+                extra={
+                    "tenant_id": tenant.id,
+                    "reason": "outside_24h_window",
+                    "msg_type": msg_type,
+                },
+            )
             raise PolicyBlockedError(
                 "Outside 24-hour customer service window.",
                 code="outside_24h_window",
@@ -119,12 +168,28 @@ async def check_outbound_policy(
 
     # Non-template messages (text, interactive, media, document, AI replies)
     if contact is not None and contact.opted_out_at is not None and require_consent:
+        logger.info(
+            "Outbound send blocked by policy",
+            extra={
+                "tenant_id": tenant.id,
+                "reason": "contact_opted_out",
+                "msg_type": msg_type,
+            },
+        )
         raise PolicyBlockedError(
             "Contact has opted out of automated messages.",
             code="contact_opted_out",
         )
 
     if contact is None or not is_within_24h_window(contact.last_inbound_at, current):
+        logger.info(
+            "Outbound send blocked by policy",
+            extra={
+                "tenant_id": tenant.id,
+                "reason": "outside_24h_window",
+                "msg_type": msg_type,
+            },
+        )
         raise PolicyBlockedError(
             "Outside 24-hour customer service window; approved template required.",
             code="outside_24h_window",
@@ -217,6 +282,15 @@ async def apply_meta_send_result(
         message.error_detail = None
         if tenant.token_health_status in ("unknown", "missing"):
             tenant.token_health_status = CREDENTIAL_STATE_HEALTHY
+        logger.info(
+            "Outbound message accepted by Meta",
+            extra={
+                "tenant_id": tenant.id,
+                "message_id": message.id,
+                "wa_message_id": result.wa_message_id,
+                "attempt_count": message.attempt_count,
+            },
+        )
         return
 
     message.error_code = result.error_code
@@ -224,6 +298,15 @@ async def apply_meta_send_result(
 
     if result.outcome == "outcome_unknown":
         message.delivery_status = "outcome_unknown"
+        logger.warning(
+            "Outbound message marked outcome_unknown",
+            extra={
+                "tenant_id": tenant.id,
+                "message_id": message.id,
+                "error_code": result.error_code,
+                "attempt_count": message.attempt_count,
+            },
+        )
         session.add(
             AuditLog(
                 tenant_id=tenant.id,
@@ -240,6 +323,15 @@ async def apply_meta_send_result(
     if result.outcome == "auth_error":
         message.delivery_status = "failed"
         tenant.token_health_status = CREDENTIAL_STATE_DEGRADED
+        logger.warning(
+            "Tenant token health tripped to degraded",
+            extra={
+                "tenant_id": tenant.id,
+                "message_id": message.id,
+                "error_code": result.error_code,
+                "http_status": result.http_status,
+            },
+        )
         session.add(
             AuditLog(
                 tenant_id=tenant.id,
@@ -257,6 +349,16 @@ async def apply_meta_send_result(
         message.delivery_status = "failed"
         if result.error_code == META_ERR_ACCOUNT_LOCKED:
             tenant.outbound_paused_reason = f"meta_{META_ERR_ACCOUNT_LOCKED}"
+        logger.info(
+            "Outbound message failed permanently",
+            extra={
+                "tenant_id": tenant.id,
+                "message_id": message.id,
+                "error_code": result.error_code,
+                "http_status": result.http_status,
+                "outbound_paused": bool(result.error_code == META_ERR_ACCOUNT_LOCKED),
+            },
+        )
         if result.error_code in (META_ERR_ACCOUNT_LOCKED, META_ERR_PAYMENT_ELIGIBILITY):
             session.add(
                 AuditLog(
@@ -273,6 +375,16 @@ async def apply_meta_send_result(
 
     # Retryable pre-acceptance failure
     message.delivery_status = "pending"
+    logger.info(
+        "Outbound message scheduled for retry",
+        extra={
+            "tenant_id": tenant.id,
+            "message_id": message.id,
+            "error_code": result.error_code,
+            "http_status": result.http_status,
+            "attempt_count": message.attempt_count,
+        },
+    )
 
 
 async def dispatch_meta_payload(
@@ -294,6 +406,7 @@ async def dispatch_meta_payload(
             wa_id=wa_id,
             bsuid=bsuid,
             preview_url=bool(payload.get("preview_url", False)),
+            tenant_id=tenant.id,
         )
     if msg_type == "interactive_buttons":
         buttons_msg = ReplyButtonsMessage.model_validate(payload["interactive"])
@@ -303,6 +416,7 @@ async def dispatch_meta_payload(
             message=buttons_msg,
             wa_id=wa_id,
             bsuid=bsuid,
+            tenant_id=tenant.id,
         )
     if msg_type == "interactive_list":
         list_msg = ListMessagePayload.model_validate(payload["interactive"])
@@ -312,6 +426,7 @@ async def dispatch_meta_payload(
             message=list_msg,
             wa_id=wa_id,
             bsuid=bsuid,
+            tenant_id=tenant.id,
         )
     if msg_type == "template":
         return await meta_client.send_template(
@@ -324,6 +439,7 @@ async def dispatch_meta_payload(
             document_filename=payload.get("document_filename"),
             wa_id=wa_id,
             bsuid=bsuid,
+            tenant_id=tenant.id,
         )
     if msg_type == "document":
         return await meta_client.send_document(
@@ -334,5 +450,6 @@ async def dispatch_meta_payload(
             caption=payload.get("caption"),
             wa_id=wa_id,
             bsuid=bsuid,
+            tenant_id=tenant.id,
         )
     raise ValueError(f"Unsupported outbound msg_type: {msg_type}")
