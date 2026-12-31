@@ -1,9 +1,9 @@
-FROM python:3.12-slim
+FROM python:3.13-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
-    PORT=8000
+    PORT=8080
 
 WORKDIR /app
 
@@ -18,9 +18,8 @@ COPY scripts ./scripts
 COPY alembic.ini ./
 
 RUN chown -R ziva:ziva /app
-USER ziva
 
-EXPOSE 8000
+EXPOSE 8080
 
-# Run migrations via a dedicated release job (`alembic upgrade head`) — never concurrently on boot.
-CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000} --proxy-headers --forwarded-allow-ips='*'"]
+# Ensure the mounted /data volume is writable by ziva, run Alembic on this single machine, then exec uvicorn as PID 1.
+CMD ["sh", "-c", "mkdir -p /data && chown ziva:ziva /data && if [ -f /data/ziva.db ]; then chown ziva:ziva /data/ziva.db*; fi && exec setpriv --reuid=ziva --regid=ziva --init-groups env HOME=/home/ziva sh -c 'alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8080 --proxy-headers --forwarded-allow-ips=\"*\"'"]
