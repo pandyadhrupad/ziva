@@ -116,6 +116,7 @@ app = create_app()
 @app.api_route("/privacy", methods=["GET", "HEAD"], include_in_schema=False)
 async def privacy_policy():
     from fastapi.responses import HTMLResponse
+
     html = """<!doctype html>
 <html lang="en">
 <head>
