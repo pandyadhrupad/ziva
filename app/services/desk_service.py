@@ -336,7 +336,10 @@ async def try_handle_desk_message(
 
     # 2. Interactive button/list tap
     if inter_id:
-        lead_triggers = set(cfg.get("lead_trigger_ids") or ["book_call", "book_setup_call", "setup_call", "lead"])
+        lead_triggers = set(
+            cfg.get("lead_trigger_ids")
+            or ["book_call", "book_setup_call", "setup_call", "lead"]
+        )
         ai_triggers = set(cfg.get("ai_trigger_ids") or ["try_ai", "ai_demo", "ask_ai"])
 
         if inter_id in lead_triggers:
