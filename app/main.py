@@ -9,6 +9,7 @@ import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 
 from fastapi import FastAPI, Request, Response
+from fastapi.responses import HTMLResponse
 from sqlalchemy import func, select
 
 from app import __version__
@@ -114,9 +115,7 @@ app = create_app()
 
 
 @app.api_route("/privacy", methods=["GET", "HEAD"], include_in_schema=False)
-async def privacy_policy():
-    from fastapi.responses import HTMLResponse
-
+async def privacy_policy() -> HTMLResponse:
     html = """<!doctype html>
 <html lang="en">
 <head>
